@@ -46,6 +46,14 @@ SAMPLES_PER_FRAME, DOWNSAMPLE = 20000, 2
 LOOK_R = 1.2
 TAKEOFF_UP = 1.6  # ari3d_bspline.yaml: takeoff to 3 m, the start node at 1.4 m
 
+# compiled ray loops (raycast_numba.py) when numba is installed; RAYCAST=numpy forces the numpy path (same results)
+NB = None
+if os.environ.get('RAYCAST', 'auto') != 'numpy':
+    try:
+        import raycast_numba as NB
+    except ImportError:
+        NB = None
+
 _FRAMES = None  # (n_frames, rays, 3) sensor-frame unit directions; the pattern repeats every len / 20000 frames
 
 
@@ -150,13 +158,19 @@ class RealEnv3D(Env3D):
             if len(todo) == 0:
                 break
             d = dirs[todo]
-            ray, x, y, z = traverse(o, o + d * np.minimum(reach, exit_t[todo])[:, None], np.zeros(3), res, shape)
-            hit = occ[z, y, x]
+            ends = o + d * np.minimum(reach, exit_t[todo])[:, None]
             got = np.zeros(len(todo), bool)
-            if hit.any():
+            if NB is not None:
+                fh = NB.first_hits(o, ends, occ, res)
+                r = np.nonzero(fh[:, 0] >= 0)[0]
+                lo = fh[r] * res
+            else:
+                ray, x, y, z = traverse(o, ends, np.zeros(3), res, shape)
+                hit = occ[z, y, x]
                 r, first = np.unique(ray[hit], return_index=True)
                 idx = np.nonzero(hit)[0][first]
                 lo = np.stack([x[idx], y[idx], z[idx]], 1) * res
+            if len(r):
                 dr = d[r]
                 with np.errstate(divide='ignore', invalid='ignore'):
                     face = np.where(dr > 0, lo, lo + res)  # the face a ray going +/- along an axis enters by
@@ -185,6 +199,12 @@ class RealEnv3D(Env3D):
         q = end / self.cell_size
         r = np.round(q)
         end = np.where(np.abs(q - r) < 1e-6, r * self.cell_size, end)
+        if NB is not None:
+            box = np.array([1 << 30] * 3 + [-1] * 3, np.int64)
+            NB.mark(o, end, hit, known, self.cell_size, FREE3, OCC3, box)
+            if box[3] >= 0:
+                self._touch(box[:3], box[3:])
+            return
         ray, x, y, z = traverse(o, end, np.zeros(3), self.cell_size, shape)
         endv = np.floor(end / self.cell_size).astype(int)
         isend = (x == endv[ray, 0]) & (y == endv[ray, 1]) & (z == endv[ray, 2])
