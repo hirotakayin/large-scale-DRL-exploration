@@ -119,6 +119,7 @@ def run(a):
             rec['leave_cells'], rec['late_cells'], rec['late_hops'] = env.leave_cells, env.late_cells, env.late_hops
             rec['late_m'] = round(env.late_m, 1)
             rec['path'] = [[round(float(v), 2) for v in p] for p in env.positions]
+            rec.update(real_fields(env))
         else:
             rec['frontier_cells_seen'] = None
         results.append(rec)
@@ -144,18 +145,19 @@ def _env2d(path, idx, plot):
 
 
 def _Env3D(idx, plot, world):
-    from env3d import Env3D
+    from env3d_real import env_class
 
-    class Logged(Env3D):
-        def step(self, next_position, dist):
-            r = super().step(next_position, dist)
+    class Logged(env_class()):
+        def step(self, next_position, dist, route=None):
+            r = super().step(next_position, dist, route=route)
             self.positions.append(self.robot_position.copy())
             self.heights.append(self.robot_position[2])
             self.deltas.append(self.frontier_delta)
             return r
     e = Logged.__new__(Logged)
     e.heights, e.deltas, e.positions = [], [], []
-    Logged.__init__(e, idx, plot=plot, world=world)
+    kw = dict(seed=SEED) if hasattr(Logged, 'lidar') else {}
+    Logged.__init__(e, idx, plot=plot, world=world, **kw)
     e.heights.append(e.robot_position[2])
     e.positions.append(e.robot_position.copy())
     return e
@@ -273,12 +275,11 @@ def _fallback(agent, current_edge, k):
 def greedy(a):
     from parameter import NODE_RESOLUTION
     from agent3d import Agent3D
-    from env3d import Env3D
 
     out = []
     for world in a.worlds:
         tic = time.time()
-        e, ag = Env3D(0, world=world), Agent3D(None)
+        e, ag = _Env3D(0, False, world), Agent3D(None)
         ag.update_planning_state(e.belief_info, e.robot_location)
         nm, steps = ag.node_manager, 0
         curve, path = [(0.0, e.explored_rate, e.footprint_rate, e.surface_rate)], [e.robot_position.tolist()]
@@ -286,7 +287,8 @@ def greedy(a):
             d = np.array([nm.dist[nm.nodes_dict.find(c.tolist()).data.kept] for c in ag.node_coords])
             score = np.where(ag.utility > 0, ag.utility / (d + NODE_RESOLUTION), -1)
             score[ag.current_index] = -1
-            e.step(*ag.route_to(ag.node_coords[int(np.argmax(score))]))
+            pos, d = ag.route_to(ag.node_coords[int(np.argmax(score))])
+            e.step(pos, d, route=ag.last_route)
             ag.update_planning_state(e.belief_info, e.robot_location)
             steps += 1
             curve.append((float(e.travel_dist), e.explored_rate, e.footprint_rate, e.surface_rate))
@@ -297,6 +299,7 @@ def greedy(a):
                  seconds_per_step=round((time.time() - tic) / max(1, steps), 3), nodes=len(nm.nodes_dict),
                  dead_frontier_voxels=int(e.belief_info.dead.sum()), surface=round(e.surface_rate, 4),
                  leave_cells=e.leave_cells, late_cells=e.late_cells, late_hops=e.late_hops, late_m=round(e.late_m, 1))
+        r.update(real_fields(e))
         c = np.array(curve)
         for q in (0.9, 0.95, 0.99):
             for key, col in (('dist_%d', 2), ('vol_dist_%d', 1)):
@@ -308,6 +311,22 @@ def greedy(a):
         print(json.dumps({k: v for k, v in r.items() if k not in ('curve', 'path')}), flush=True)
     with open(a.out, 'w') as f:
         json.dump(out, f, indent=1)
+
+
+SEED = 0  # --seed: RealEnv3D's lidar phase and noise draws
+
+
+def real_fields(e):
+    """Stage-2 record fields: the sensor settings, turns, rays, re-anchoring and the drawn noise."""
+    from parameter import (SENSOR_3D, NODE_RESOLUTION, CLEARANCE_3D, CLEARANCE_UNKNOWN, LEFTOVER_M, SCAN_PER_M,
+                           TURN_3D, TURN_FRAMES, AHEAD_M, NOISE_3D, EXTRA_INPUTS_3D)
+    r = dict(sensor=SENSOR_3D, node_res=NODE_RESOLUTION, clearance=CLEARANCE_3D, clearance_unknown=CLEARANCE_UNKNOWN,
+             leftover_m=LEFTOVER_M, extra_inputs=EXTRA_INPUTS_3D)
+    if hasattr(e, 'lidar'):
+        r.update(scan_per_m=SCAN_PER_M, turn=TURN_3D, turn_frames=TURN_FRAMES, ahead_m=AHEAD_M, noise=NOISE_3D,
+                 seed=SEED, turns=e.n_turns, frames=e.n_frames, rays=e.n_rays, reanchors=e.n_reanchor,
+                 reanchor_m=round(e.reanchor_m, 1), noise_drawn={k: round(float(v), 4) for k, v in e.noise.items()})
+    return r
 
 
 def compare(paths):
@@ -344,7 +363,9 @@ if __name__ == '__main__':
     ap.add_argument('--fallback', action='store_true', help='policy runs (3D): route to the greedy target when '
                     'no neighbour has utility or the policy turns back (see _fallback)')
     ap.add_argument('--max-steps', type=int, default=300)
+    ap.add_argument('--seed', type=int, default=0, help='SENSOR_3D=mid360: lidar phase and noise draws')
     a = ap.parse_args()
+    SEED = a.seed
     if a.compare:
         compare(a.compare)
     elif a.greedy:

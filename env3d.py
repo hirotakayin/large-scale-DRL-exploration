@@ -97,12 +97,22 @@ class Map3D:
         inner = (slice(lo[2] - elo[2], hi[2] - elo[2]), slice(lo[1] - elo[1], hi[1] - elo[1]),
                  slice(lo[0] - elo[0], hi[0] - elo[0]))
         box = (slice(lo[2], hi[2]), slice(lo[1], hi[1]), slice(lo[0], hi[0]))
-        notfree = sub != FREE3
-        if CLEARANCE_3D > 0:
-            # outside the grid counts as blocked (border_value); inside the margin the true values are used
-            notfree = ndimage.binary_dilation(notfree, structure=np.ones((3, 3, 3), bool), iterations=CLEARANCE_3D,
-                                              border_value=1)
-        self.cfree[box] = ~notfree[inner]
+        if CLEARANCE_UNKNOWN < CLEARANCE_3D:
+            # split clearance (ari3d_planner.split_cfree): CLEARANCE_3D voxels from occupied, CLEARANCE_UNKNOWN from
+            # unknown; outside the grid counts as unknown
+            st = np.ones((3, 3, 3), bool)
+            occ = ndimage.binary_dilation(sub == OCC3, structure=st, iterations=CLEARANCE_3D, border_value=0)
+            unk = sub == UNKNOWN3
+            if CLEARANCE_UNKNOWN > 0:
+                unk = ndimage.binary_dilation(unk, structure=st, iterations=CLEARANCE_UNKNOWN, border_value=1)
+            self.cfree[box] = ((sub == FREE3) & ~occ & ~unk)[inner]
+        else:
+            notfree = sub != FREE3
+            if CLEARANCE_3D > 0:
+                # outside the grid counts as blocked (border_value); inside the margin the true values are used
+                notfree = ndimage.binary_dilation(notfree, structure=np.ones((3, 3, 3), bool),
+                                                  iterations=CLEARANCE_3D, border_value=1)
+            self.cfree[box] = ~notfree[inner]
         # a frontier voxel has an unknown face neighbour and, like 2D's 1 < n < 8 of 8, at least
         # FRONTIER_MIN_UNKNOWN_3D unknown voxels among its 26 neighbours (outside the grid: none). A front has 9;
         # an unseen surface voxel or the solid edge where a wall meets the floor or ceiling (only touching free
@@ -170,6 +180,16 @@ class Env3D:
 
         self.ground_truth_info = Map3D(np.where(self.ground_truth, OCC3, FREE3).astype(np.int8), self.cell_size,
                                        self.start, name=self.world)
+        if START_LIFT_M > 0:
+            # parameter.py START_LIFT_M: the first of these lifts that leaves the start node in the true free
+            # configuration space (the lattice is aligned with the start)
+            for lift in [START_LIFT_M] + [k * self.cell_size for k in range(1, 5)]:
+                i = np.floor((self.start + [0, 0, lift]) / self.cell_size).astype(int)
+                if i[2] < self.ground_truth.shape[0] and self.ground_truth_info.cfree[i[2], i[1], i[0]]:
+                    self.start = self.start + [0, 0, lift]
+                    self.ground_truth_info.start = self.start.copy()
+                    self.ground_truth_info.robot_position = self.start.copy()
+                    break
         self.belief_info = Map3D(np.zeros(self.ground_truth.shape, np.int8), self.cell_size, self.start)
         self.robot_belief = self.belief_info.map
         self.dirs = sensor_dirs()
@@ -274,8 +294,9 @@ class Env3D:
         self.footprint_rate = float((free.any(axis=0) & self.footprint).sum() / self.footprint_total)
         self.surface_rate = float(((self.belief_info.map == OCC3) & self.surface).sum() / self.surface_total)
 
-    def step(self, next_position, dist):
-        """Fly to next_position (metres, a lattice node) along a route of length dist, scan, return the reward."""
+    def step(self, next_position, dist, route=None):
+        """Fly to next_position (metres, a lattice node) along a route of length dist, scan, return the reward.
+        route (the lattice positions flown) is used by env3d_real only."""
         prev = self.robot_position.copy()
         self.robot_position = np.asarray(next_position, float).copy()
         self.robot_location = self.belief_info.local_xy(self.robot_position)

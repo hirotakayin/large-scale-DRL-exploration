@@ -8,6 +8,17 @@ from node_manager3d import NodeManager3D
 from parameter import *
 
 
+def heading_alignment(coords, location, yaw):
+    """cos of the angle between the heading yaw and the direction from the drone's column (location) to each column
+    (coords, both relative (x, y)); 0 for the drone's own column."""
+    d = np.asarray(coords, float) - np.asarray(location, float)
+    n = np.linalg.norm(d, axis=1)
+    out = np.zeros(len(d))
+    m = n > 1e-6
+    out[m] = (d[m, 0] * np.cos(yaw) + d[m, 1] * np.sin(yaw)) / n[m]
+    return out
+
+
 class Agent3D(Agent):
     def __init__(self, policy_net, device='cpu', plot=False):
         super().__init__(policy_net, device, plot)
@@ -23,14 +34,23 @@ class Agent3D(Agent):
             self.update_observation()
 
     def extra_node_inputs(self):
-        """Stage-1 inputs per node: kept height - drone height, free gaps, free height (parameter.py)."""
+        """Stage-1 inputs per node: kept height - drone height, free gaps, free height (parameter.py); stage 2 with
+        EXTRA_INPUTS_3D=2: heading alignment, way down waiting."""
         z = self.map_info.robot_position[2]
         nodes = [self.node_manager.nodes_dict.find(c.tolist()).data for c in self.node_coords]
-        return np.array([[(n.height - z) / HEIGHT_NORM_3D, n.gaps / GAPS_NORM_3D, n.free_height / HEIGHT_NORM_3D]
-                         for n in nodes]).reshape(-1, NODE_INPUTS_3D)
+        out = np.array([[(n.height - z) / HEIGHT_NORM_3D, n.gaps / GAPS_NORM_3D, n.free_height / HEIGHT_NORM_3D]
+                        for n in nodes]).reshape(-1, 3)
+        if EXTRA_INPUTS_3D:
+            out = np.concatenate([out, heading_alignment(self.node_coords, self.location,
+                                                         getattr(self.map_info, 'robot_yaw', 0.0))[:, None],
+                                  np.array([n.way_down for n in nodes], float)[:, None]], axis=1)
+        return out.reshape(-1, NODE_INPUTS_3D)
 
     def route_to(self, next_location):
-        position, dist, _ = self.node_manager.route_to(next_location)
+        """Position and route length of the target column's kept node; the route's lattice positions are kept in
+        self.last_route (env3d_real flies them)."""
+        position, dist, path = self.node_manager.route_to(next_location)
+        self.last_route = self.node_manager.lat.pos[path].copy()
         return position, dist
 
     def plot_env(self):

@@ -3,7 +3,7 @@ import torch
 from utils import *
 from model import PolicyNet
 if ENV_DIM == 3:
-    from env3d import Env3D as Env
+    from env3d_real import make_env as Env  # Env3D, or RealEnv3D with SENSOR_3D=mid360
     from agent3d import Agent3D as Agent
     from ground_truth_node_manager3d import GroundTruthNodeManager3D as GroundTruthNodeManager
 else:
@@ -71,7 +71,8 @@ class Worker:
 
             travel_before = self.env.travel_dist
             if ENV_DIM == 3:
-                reward = self.env.step(*self.robot.route_to(next_location))
+                position, dist = self.robot.route_to(next_location)
+                reward = self.env.step(position, dist, route=self.robot.last_route)
             else:
                 reward = self.env.step(next_location)
             hop = float(self.env.travel_dist - travel_before)

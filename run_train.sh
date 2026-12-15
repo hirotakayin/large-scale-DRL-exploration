@@ -13,6 +13,9 @@
 # LEFTOVER_M=<m> and GAMMA_3D=<g> override parameter.py (3D: far small leftovers rule, discount; 0 / 0.99 default)
 # DISCOUNT_M, DIST_W, GREEDY_BONUS, GREEDY_REF: stage 1c shorter-path settings; LEAVE_W, LEAVE_R: left-behind
 # frontier penalty (parameter.py); CONTAINER=<name>
+# Stage 2 (parameter.py, env3d_real.py): SENSOR_3D=mid360 with MID360_PATTERN=<host .npy> (mounted read-only),
+# SCAN_PER_M, TURN_3D, TURN_FRAMES, AHEAD_M, CLEARANCE_3D, CLEARANCE_UNKNOWN, NOISE_3D, EXTRA_INPUTS_3D, and the overrides
+# NODE_RESOLUTION, Z_RESOLUTION, NODE_PADDING_SIZE, MAX_EPISODE_STEP
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 name=${1:?usage: run_train.sh <run_name> [time_limit]}
@@ -40,7 +43,16 @@ fi
 [ -n "${NUM_META_AGENT:-}" ] && extra+=(-e NUM_META_AGENT="$NUM_META_AGENT")
 [ -n "${LEFTOVER_M:-}" ] && extra+=(-e LEFTOVER_M="$LEFTOVER_M")
 [ -n "${GAMMA_3D:-}" ] && extra+=(-e GAMMA_3D="$GAMMA_3D")
-for v in DISCOUNT_M DIST_W GREEDY_BONUS GREEDY_REF LEAVE_W LEAVE_R; do [ -n "${!v:-}" ] && extra+=(-e "$v=${!v}"); done
+for v in DISCOUNT_M DIST_W GREEDY_BONUS GREEDY_REF LEAVE_W LEAVE_R \
+         SENSOR_3D SCAN_PER_M TURN_3D TURN_FRAMES AHEAD_M CLEARANCE_3D CLEARANCE_UNKNOWN NOISE_3D EXTRA_INPUTS_3D \
+         NODE_RESOLUTION Z_RESOLUTION NODE_PADDING_SIZE MAX_EPISODE_STEP; do
+    [ -n "${!v:-}" ] && extra+=(-e "$v=${!v}")
+done
+if [ "${SENSOR_3D:-band}" = mid360 ]; then
+    pat=$(readlink -f "${MID360_PATTERN:?SENSOR_3D=mid360 needs MID360_PATTERN, the Mid-360 pattern .npy}")
+    [ -f "$pat" ] || { echo "missing $pat" >&2; exit 1; }
+    extra+=(-e MID360_PATTERN=/pattern/mid360_pattern.npy -v "$pat":/pattern/mid360_pattern.npy:ro)
+fi
 echo "run $name, image $image, limit $limit, ${dim}D${worlds:+, worlds $worlds}${init:+, from $init}, log train_$name.log"
 timeout -s INT "$limit" docker run --rm --init --gpus all --shm-size=16g --name "$container" \
     --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e FOLDER_NAME="$name" "${extra[@]}" \

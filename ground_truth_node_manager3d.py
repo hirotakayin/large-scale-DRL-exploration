@@ -67,11 +67,37 @@ class GroundTruthNodeManager3D(GroundTruthNodeManager):
             item = nm.nodes_dict.find(key)
             if item is not None:
                 n = item.data
-                out.append(((n.height - z) / HEIGHT_NORM_3D, n.gaps / GAPS_NORM_3D, n.free_height / HEIGHT_NORM_3D))
+                row = [(n.height - z) / HEIGHT_NORM_3D, n.gaps / GAPS_NORM_3D, n.free_height / HEIGHT_NORM_3D]
+                way = n.way_down
             else:
-                g, h = self.true_profile[key]
-                out.append((0.0, g / GAPS_NORM_3D, h / HEIGHT_NORM_3D))
-        return np.array(out).reshape(-1, NODE_INPUTS_3D)
+                g, h = self.true_profile.get(key, (0, 0.0))
+                row, way = [0.0, g / GAPS_NORM_3D, h / HEIGHT_NORM_3D], 0
+            if EXTRA_INPUTS_3D:
+                row += [0.0, float(way)]  # heading alignment filled below
+            out.append(row)
+        out = np.array(out).reshape(-1, NODE_INPUTS_3D)
+        if EXTRA_INPUTS_3D:
+            from agent3d import heading_alignment
+            here = nm.lat.col_xy[nm.lat.col[nm.here]]
+            out[:, 3] = heading_alignment(node_coords, here, nm.robot_yaw)
+        return out
+
+    def update_graph(self):
+        """As in 2D, plus: a column of the actor's graph missing from the true one (its free configuration space need
+        not be a subset of the true one with split clearance or sensor noise) is added with the actor's neighbours."""
+        for node in self.node_manager.nodes_dict.__iter__():
+            key = (float(node.data.coords[0]), float(node.data.coords[1]))
+            if self.nodes_dict.find(key) is None:
+                self.nodes_dict.insert(key, Node(node.data.coords.copy()))
+                self.extra_columns = getattr(self, 'extra_columns', 0) + 1
+        for node in self.node_manager.nodes_dict.__iter__():
+            key = (float(node.data.coords[0]), float(node.data.coords[1]))
+            gt = self.nodes_dict.find(key).data
+            for nb in node.data.neighbor_set:
+                if nb not in gt.neighbor_set:
+                    gt.neighbor_set.add(nb)
+                    self.nodes_dict.find(nb).data.neighbor_set.add(key)
+        super().update_graph()
 
     def plot_ground_truth_env(self, robot_location):
         plt.subplot(1, 3, 3)

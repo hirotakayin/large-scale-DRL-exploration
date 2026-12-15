@@ -13,7 +13,7 @@ SAVE_IMG_GAP = 100  # how many episodes before saving a gif
 
 # map and planning resolution
 CELL_SIZE = 0.4  # meter, your map resolution
-NODE_RESOLUTION = 4.0  # meter, your node resolution
+NODE_RESOLUTION = float(os.environ.get('NODE_RESOLUTION', 4.0))  # meter, your node resolution (stage 2b: 2.0)
 FRONTIER_CELL_SIZE = 2 * CELL_SIZE  # do you want to downsample the frontiers
 
 # map representation
@@ -30,7 +30,7 @@ MIN_UTILITY = 2  # ignore the utility if observable frontiers are less than this
 UPDATING_MAP_SIZE = 4 * SENSOR_RANGE + 4 * NODE_RESOLUTION  # nodes outside this range will not be affected by current measurements
 
 # training parameters
-MAX_EPISODE_STEP = 128
+MAX_EPISODE_STEP = int(os.environ.get('MAX_EPISODE_STEP', 128))
 REPLAY_SIZE = 10000
 MINIMUM_BUFFER_SIZE = 2000
 BATCH_SIZE = 128
@@ -44,7 +44,7 @@ EMBEDDING_DIM = 128
 
 # Graph parameters
 K_SIZE = 25  # the number of neighboring nodes, fixed
-NODE_PADDING_SIZE = 360  # the number of nodes will be padded to this value, need it for batch training
+NODE_PADDING_SIZE = int(os.environ.get('NODE_PADDING_SIZE', 360))  # the number of nodes will be padded to this value, need it for batch training
 
 # GPU usage
 USE_GPU = False  # do you want to collect training data using GPUs (better not)
@@ -56,7 +56,7 @@ NUM_GPU = 0  # 0 unless you want to collect data using GPUs
 # env3d.py, agent3d.py, node_manager3d.py, ground_truth_node_manager3d.py. voxel_world/src must be on PYTHONPATH.
 ENV_DIM = int(os.environ.get('ENV_DIM', 2))
 WORLDS_3D = os.environ.get('WORLDS_3D', 'worlds')  # folder of ari3d worlds, one sub-folder with world.npz each
-Z_RESOLUTION = 1.6  # meter, between the lattice heights in a column (CELL_SIZE multiple)
+Z_RESOLUTION = float(os.environ.get('Z_RESOLUTION', 1.6))  # meter, between the lattice heights in a column (CELL_SIZE multiple)
 Z_NEIGHBOR = 2  # lattice edges reach this many heights up and down (and 2 columns sideways, as in 2D)
 ELEVATION_BAND = (-30.5, 75.5)  # deg from horizontal, the tilted Mid-360, every heading
 SENSOR_STEP_3D = 1.25  # deg between rays (azimuth thinned with elevation): about 0.35 m apart at 16 m
@@ -78,7 +78,13 @@ REWARD_SCALE_3D = 0.26  # frontier cells observed, in the reward
 NODE_INPUTS_3D = 3
 HEIGHT_NORM_3D = 20.0  # meter
 GAPS_NORM_3D = 4.0
+# stage 2: EXTRA_INPUTS_3D=2 appends 2 more (agent3d.py): heading alignment (cos of the angle between the drone's yaw
+# and the direction to the column; 0 for its own column) and way-down-waiting (1 when the lattice node one level below
+# the column's kept node has a clearance box with unknown voxels and no known obstacle). Loaded with zero weights.
+EXTRA_INPUTS_3D = int(os.environ.get('EXTRA_INPUTS_3D', 0))
+assert EXTRA_INPUTS_3D in (0, 2)
 if ENV_DIM == 3:
+    NODE_INPUTS_3D += EXTRA_INPUTS_3D
     NODE_INPUT_DIM += NODE_INPUTS_3D
 
 # stage 1b: far small leftovers stop counting. A column's utility (UTILITY_SCALE_3D applied) counts only above
@@ -111,3 +117,27 @@ LEAVE_R = float(os.environ.get('LEAVE_R', 8))
 GREEDY_REF = os.environ.get('GREEDY_REF', 'greedy_L20.json')
 # replay buffer slots: 27 as in ARiADNE, plus the transition's discount
 BUFFER_SLOTS = 28
+
+# Stage 2 (docs/PLAN_3D.md): the sensor and flight of the deployed stack (env3d_real.py). SENSOR_3D=band keeps env3d.py
+# exactly; mid360 = the simulated Mid-360's scan pattern (MID360_PATTERN, (azimuth, elevation) rad per sample, from
+# uav_simulator's mid360-real-centr.csv), pitched 23.5 deg nose-down, at the drone's heading, scanned along every
+# lattice route (SCAN_PER_M frames per metre, face travel), map_manager's marking rules, a decision AHEAD_M before the
+# node, a full turn (TURN_FRAMES frames) at a node when TURN_3D=demand finds a lower node waiting on unknown (or at
+# every node with TURN_3D=every). CLEARANCE_UNKNOWN < CLEARANCE_3D: free configuration space needs only that many
+# voxels from unknown (CLEARANCE_3D from known obstacles), as ari3d_planner's ~clearance_unknown.
+# NOISE_3D=1 draws per episode: range sigma 0-3 cm, lidar pitch bias -2..2 deg, odometry random walk
+# 0-0.05 m/sqrt(m), ray dropout 0-30 %.
+SENSOR_3D = os.environ.get('SENSOR_3D', 'band')
+assert SENSOR_3D in ('band', 'mid360')
+MID360_PATTERN = os.environ.get('MID360_PATTERN', 'mid360_pattern.npy')
+SCAN_PER_M = float(os.environ.get('SCAN_PER_M', 1.0))
+TURN_3D = os.environ.get('TURN_3D', 'demand')
+assert TURN_3D in ('off', 'demand', 'every')
+TURN_FRAMES = int(os.environ.get('TURN_FRAMES', 12))
+AHEAD_M = float(os.environ.get('AHEAD_M', 1.0))
+CLEARANCE_UNKNOWN = min(CLEARANCE_3D, int(os.environ.get('CLEARANCE_UNKNOWN', CLEARANCE_3D)))
+NOISE_3D = int(os.environ.get('NOISE_3D', 0))
+# START_LIFT_M > 0 raises the world's start (0.6 m above its floor) by this much, or the first 0.4 m step that leaves
+# it valid: with CLEARANCE_3D 2 the start layer of the lattice is otherwise not free configuration space (the
+# deployed flight starts at 1.4 m, i.e. a lift of 0.8)
+START_LIFT_M = float(os.environ.get('START_LIFT_M', 0))

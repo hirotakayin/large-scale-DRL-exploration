@@ -25,7 +25,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
-from env3d import segments_blocked, FREE3
+from env3d import segments_blocked, FREE3, OCC3, UNKNOWN3
 from parameter import *
 
 
@@ -63,6 +63,7 @@ class ColumnNode:
         self.height = 0.0  # metres, the kept node's z
         self.gaps = 0  # separate runs of free configuration space in the column (belief)
         self.free_height = 0.0  # metres of free configuration space in the column (belief)
+        self.way_down = 0  # EXTRA_INPUTS_3D: the node one level below the kept node waits on unknown
         self.neighbor_set = {(coords[0], coords[1])}
 
 
@@ -178,6 +179,7 @@ class NodeManager3D:
         lat, p = self.lat, map_info.robot_position
         here = lat.index_of(p)
         self.here = here
+        self.robot_yaw = float(getattr(map_info, 'robot_yaw', 0.0))
         self.visited[here] = True
         valid = lat.valid(map_info.cfree)
         assert valid[here], 'the drone is not in free configuration space'
@@ -185,8 +187,12 @@ class NodeManager3D:
 
         # lattice edges: free space only grows, so an edge once free stays free; recheck the rest near the scan
         a, b = lat.pairs[:, 0], lat.pairs[:, 1]
-        near = np.linalg.norm(lat.pos - p, axis=1) <= SENSOR_RANGE + lat.reach + 2 * map_info.res
-        todo = np.nonzero(~self.edge_ok & valid[a] & valid[b] & (near[a] | near[b]))[0]
+        # (env3d_real: scans along the route changed the map up to scan_reach m further out)
+        extra = getattr(map_info, 'scan_reach', 0.0)
+        near = np.linalg.norm(lat.pos - p, axis=1) <= SENSOR_RANGE + lat.reach + 2 * map_info.res + extra
+        # (env3d_real: a lidar hit can turn known free into occupied, so free space can shrink: recheck them all)
+        known_ok = np.zeros_like(self.edge_ok) if getattr(map_info, 'cfree_shrinks', False) else self.edge_ok
+        todo = np.nonzero(~known_ok & valid[a] & valid[b] & (near[a] | near[b]))[0]
         if len(todo):
             self.edge_ok[todo] = lat.segments_free(todo, map_info.cfree)
         m = self.edge_ok & valid[a] & valid[b]
@@ -199,7 +205,7 @@ class NodeManager3D:
 
         # utility, recomputed where a scan here can have changed it (farther nodes keep theirs)
         # (and wherever a node just became reachable)
-        near_u = np.linalg.norm(lat.pos - p, axis=1) <= UTILITY_RANGE + SENSOR_RANGE + 2 * map_info.res
+        near_u = np.linalg.norm(lat.pos - p, axis=1) <= UTILITY_RANGE + SENSOR_RANGE + 2 * map_info.res + extra
         upd = np.nonzero(reach & (near_u | ~self.was_reachable))[0]
         self.was_reachable = reach
         self.util[~reach] = 0
@@ -224,6 +230,7 @@ class NodeManager3D:
         x = ca != cb
         cp = np.unique(np.sort(np.stack([ca[x], cb[x]], 1), axis=1), axis=0)
         gaps, free_height = lat.column_profile(map_info.cfree)
+        way_down = self.way_down(map_info) if EXTRA_INPUTS_3D else None
         for c in cols[first]:
             key = (float(lat.col_xy[c, 0]), float(lat.col_xy[c, 1]))
             item = self.nodes_dict.find(key)
@@ -238,13 +245,42 @@ class NodeManager3D:
                 node.raw_utility, node.utility = 0, 0  # far and small (parameter.py LEFTOVER_M); self.util keeps it
             node.height = float(lat.pos[node.kept, 2])
             node.gaps, node.free_height = int(gaps[c]), float(free_height[c])
+            node.way_down = int(way_down[node.kept]) if way_down is not None else 0
             node.neighbor_set = {key}
         self.nodes_dict.find(tuple(lat.col_xy[lat.col[here]])).data.visited = 1
+        # columns no longer reachable (only when free space can shrink, env3d_real): no utility, no edges
+        live = set(int(c) for c in cols[first])
+        for item in self.nodes_dict:
+            node = item.data
+            if node.column not in live:
+                node.kept, node.raw_utility, node.utility, node.way_down = -1, 0, 0, 0
+                node.neighbor_set = {(float(node.coords[0]), float(node.coords[1]))}
         for c1, c2 in cp:
             n1 = self.nodes_dict.find(tuple(lat.col_xy[c1])).data
             n2 = self.nodes_dict.find(tuple(lat.col_xy[c2])).data
             n1.neighbor_set.add((float(n2.coords[0]), float(n2.coords[1])))
             n2.neighbor_set.add((float(n1.coords[0]), float(n1.coords[1])))
+
+    def way_down(self, map_info):
+        """Per lattice node (only kept nodes are filled): 1 when the node one level below it has a clearance box with
+        unknown voxels and no occupied one (env3d_real.lower_waiting, own column only)."""
+        lat, known = self.lat, map_info.map
+        out = np.zeros(len(lat.vox), np.int8)
+        k = self.kept[self.kept >= 0]
+        layer = lat.dims[0] * lat.dims[1]
+        k = k[k >= layer]  # has a level below
+        if len(k) == 0:
+            return out
+        c = max(1, CLEARANCE_3D)
+        v = lat.vox[k - layer]
+        shape = np.array(known.shape[::-1])
+        inside = np.all((v - c >= 0) & (v + c < shape), axis=1)
+        k, v = k[inside], v[inside]
+        o = np.arange(-c, c + 1)
+        dz, dy, dx = np.meshgrid(o, o, o, indexing='ij')
+        box = known[v[:, 2, None] + dz.ravel(), v[:, 1, None] + dy.ravel(), v[:, 0, None] + dx.ravel()]
+        out[k] = ((box == UNKNOWN3).any(axis=1) & ~(box == OCC3).any(axis=1)).astype(np.int8)
+        return out
 
     def route_to(self, xy):
         """The kept node of column (x, y): its position (metres), the route length and the route (lattice indices)."""

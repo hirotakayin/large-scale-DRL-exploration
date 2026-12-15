@@ -216,3 +216,19 @@ excavation worlds, and a 3D version of the ROS planner side (ARiADNE-ROS-Planner
 - Stage 1 starts from the 2D stock checkpoint.
 - Training sets made with earlier generator versions were deleted; ari3d_v3 and courses/test_v2 are the current
   reference sets.
+
+## Real-sensor training (2026-12-15): the deployed sensor and flight in the env
+
+Plan, decisions and step-0 checks: `~/mission_runs/ari3d_gplanner/docs/TRAINING_PLAN_stage2_hfov_2026-12-15.md` (laptop).
+`env3d_real.py` (`SENSOR_3D=mid360`) replaces the every-heading band with the simulated Mid-360 at the drone's heading,
+scanned along every lattice route (face travel, `SCAN_PER_M`), map_manager's marking rules with surface-point hits,
+plan-ahead decisions `AHEAD_M` before the node, turn on demand (`TURN_3D`, ari3d_planner's rule), the takeoff scan, the
+deployed own-box rule, re-anchoring, honest dead-frontier looks and optional per-episode noise (`NOISE_3D`).
+`CLEARANCE_UNKNOWN` gives the split clearance of ari3d_planner; `START_LIFT_M` raises the start for clearance 2;
+`EXTRA_INPUTS_3D=2` adds heading alignment and way-down-waiting inputs. With `SENSOR_3D=band` (default) every result
+is bit-identical to 0a15538 (checked on 3 held-out worlds: steps, distance, volume, paths).
+Because a lidar hit can turn known free space into occupied, node_manager3d rechecks lattice edges near the drone and
+drops columns that fall out of reach (only when the belief says free space can shrink), and the 3D critic adds actor
+columns its true graph lacks.
+Phase A: 4 m lattice, from stage1d_cont, A0 (7 inputs) and A1 (9 inputs) side by side on `ari3d_train_lmix_v2`
+(base sets rebuilt with bridges >= 4.8 m wide). Phase B: 2 m lattice from the winner, noise on.
