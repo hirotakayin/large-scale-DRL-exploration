@@ -53,8 +53,14 @@ if [ "${SENSOR_3D:-band}" = mid360 ]; then
     [ -f "$pat" ] || { echo "missing $pat" >&2; exit 1; }
     extra+=(-e MID360_PATTERN=/pattern/mid360_pattern.npy -v "$pat":/pattern/mid360_pattern.npy:ro)
 fi
-echo "run $name, image $image, limit $limit, ${dim}D${worlds:+, worlds $worlds}${init:+, from $init}, log train_$name.log"
-timeout -s INT "$limit" docker run --rm --init --gpus all --shm-size=16g --name "$container" \
+# the first two log lines record the run and every variable passed in (host paths for worlds and init)
+{ echo "run $name, image $image, limit $limit, ${dim}D${worlds:+, worlds $worlds}${init:+, from $init}, log train_$name.log"
+  printf 'settings:'; for a in "${extra[@]}"; do case $a in -e|-v) ;; *=*) [[ $a != *:/* ]] && printf ' %s' "$a" ;; esac; done; echo
+} | tee -i "train_$name.log"
+# --foreground: timeout stays in the terminal's process group, so Ctrl-C (tmux send-keys C-c) reaches docker run, which
+# passes SIGINT to the driver (it stops the Ray workers and exits; the container goes with it). Without it Ctrl-C ended
+# only this script and left the container training. The time limit still sends SIGINT the same way.
+timeout --foreground -s INT "$limit" docker run --rm --init --gpus all --shm-size=16g --name "$container" \
     --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e FOLDER_NAME="$name" "${extra[@]}" \
     -v "$PWD":/workspace -w /workspace \
-    "$image" python -u driver.py 2>&1 | tee "train_$name.log"
+    "$image" python -u driver.py 2>&1 | tee -ia "train_$name.log"  # -i: tee outlives Ctrl-C, so the log keeps the driver's last lines

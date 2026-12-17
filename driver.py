@@ -322,7 +322,9 @@ def main():
                               "episode": curr_episode,
                               }
                 path_checkpoint = "./" + model_path + "/checkpoint.pth"
-                torch.save(checkpoint, path_checkpoint)
+                # write then rename: a stop during the save leaves the previous checkpoint whole
+                torch.save(checkpoint, path_checkpoint + ".tmp")
+                os.replace(path_checkpoint + ".tmp", path_checkpoint)
                 print('Saved model', end='\n')
 
     except KeyboardInterrupt:
