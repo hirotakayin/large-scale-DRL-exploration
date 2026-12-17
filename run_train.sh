@@ -14,7 +14,7 @@
 # DISCOUNT_M, DIST_W, GREEDY_BONUS, GREEDY_REF: stage 1c shorter-path settings; LEAVE_W, LEAVE_R: left-behind
 # frontier penalty (parameter.py); CONTAINER=<name>
 # Stage 2 (parameter.py, env3d_real.py): SENSOR_3D=mid360 with MID360_PATTERN=<host .npy> (mounted read-only),
-# SCAN_PER_M, TURN_3D, TURN_FRAMES, AHEAD_M, CLEARANCE_3D, CLEARANCE_UNKNOWN, NOISE_3D, EXTRA_INPUTS_3D, and the overrides
+# SCAN_PER_M, TURN_3D, TURN_FRAMES, AHEAD_M, CLEARANCE_3D, CLEARANCE_UNKNOWN, NOISE_3D, EXTRA_INPUTS_3D, START_LIFT_M, and the overrides
 # NODE_RESOLUTION, Z_RESOLUTION, NODE_PADDING_SIZE, MAX_EPISODE_STEP
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -45,7 +45,7 @@ fi
 [ -n "${GAMMA_3D:-}" ] && extra+=(-e GAMMA_3D="$GAMMA_3D")
 for v in DISCOUNT_M DIST_W GREEDY_BONUS GREEDY_REF LEAVE_W LEAVE_R \
          SENSOR_3D SCAN_PER_M TURN_3D TURN_FRAMES AHEAD_M CLEARANCE_3D CLEARANCE_UNKNOWN NOISE_3D EXTRA_INPUTS_3D \
-         NODE_RESOLUTION Z_RESOLUTION NODE_PADDING_SIZE MAX_EPISODE_STEP; do
+         START_LIFT_M NODE_RESOLUTION Z_RESOLUTION NODE_PADDING_SIZE MAX_EPISODE_STEP; do
     [ -n "${!v:-}" ] && extra+=(-e "$v=${!v}")
 done
 if [ "${SENSOR_3D:-band}" = mid360 ]; then
