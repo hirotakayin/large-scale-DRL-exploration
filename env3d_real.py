@@ -118,7 +118,7 @@ class RealEnv3D(Env3D):
         self.frame = int(self.rng.integers(1 << 20))  # the pattern's phase
         self.scan_poses = []  # (position, yaw) scanned since the last node
         self.pending = []  # poses of the previous route flown after its decision
-        self.n_rays = self.n_frames = self.n_turns = self.n_reanchor = 0
+        self.n_rays = self.n_frames = self.n_turns = self.n_reanchor = self.n_forced = 0
         self.reanchor_m = 0.0
         self.drift = np.zeros(3)  # odometry error (believed - true position)
         self.noise = dict(range_sigma=0.0, pitch_err=0.0, drift_per_m=0.0, drop=0.0)
@@ -293,29 +293,35 @@ class RealEnv3D(Env3D):
         self.belief_info.scan_reach = max(0.0, float(far) - SENSOR_RANGE)
         self._dirty = None
 
-    def reanchor(self):
-        """ari3d_planner.valid_node: decide from the nearest valid lattice node when the drone's is not valid."""
+    def reanchor(self, tries=5):
+        """ari3d_planner.valid_node: decide from the nearest valid lattice node when the drone's is not valid. The
+        scans on the way can close that node too (walls mapped one voxel thicker), so up to `tries` moves; if the
+        drone's node is still not valid, its own voxel counts as free configuration space (the drone is there, in
+        true free space; deployment would ask again) and n_forced counts it."""
         from node_manager3d import Lattice
         m = self.belief_info
         lat = Lattice.get(m.map.shape, m.res, m.start)
-        valid = lat.valid(m.cfree)
-        p = self.robot_position
-        if valid[lat.index_of(p)]:
-            return 0.0
-        cand = np.nonzero(valid)[0]
-        if len(cand) == 0:
-            return 0.0
-        q = lat.pos[cand[np.argmin(np.linalg.norm(lat.pos[cand] - p, axis=1))]].copy()
-        d = float(np.linalg.norm(q - p))
-        for pose in self.fly(p, q):
-            self.lidar(*pose, frames=1)
-        self.robot_position = q
-        self.robot_location = m.local_xy(q)
-        self.n_reanchor += 1
-        self.reanchor_m += d
-        self.own_box(q)
-        self.refresh()
-        return d
+        for _ in range(tries):
+            valid = lat.valid(m.cfree)
+            p = self.robot_position
+            if valid[lat.index_of(p)]:
+                return
+            cand = np.nonzero(valid)[0]
+            if len(cand) == 0:
+                break
+            q = lat.pos[cand[np.argmin(np.linalg.norm(lat.pos[cand] - p, axis=1))]].copy()
+            for pose in self.fly(p, q):
+                self.lidar(*pose, frames=1)
+            self.robot_position = q
+            self.robot_location = m.local_xy(q)
+            self.n_reanchor += 1
+            self.reanchor_m += float(np.linalg.norm(q - p))
+            self.own_box(q)
+            self.refresh()
+        i = lat.vox[lat.index_of(self.robot_position)]
+        if not m.cfree[i[2], i[1], i[0]]:
+            m.cfree[i[2], i[1], i[0]] = True
+            self.n_forced += 1
 
     def honest_look(self, p):
         m = self.belief_info
