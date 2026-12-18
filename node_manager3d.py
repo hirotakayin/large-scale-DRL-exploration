@@ -8,6 +8,9 @@ Column     the lattice nodes with the same (x, y). The policy sees one node per 
            the start, exactly like a 2D node.
 Kept node  per column, after each scan: the reachable lattice node with the most utility; if none has any, the
            one nearest the drone's height (transit). The drone's own column keeps the drone's node.
+           With DETOUR_M > 0 the score is utility (scaled) - (route - the column's cheapest route) / DETOUR_M, so
+           a node on another floor reached by a long way round loses to the near one unless it sees clearly more
+           (ties, and columns without utility: the cheapest node, then the nearest height).
 Edges      two columns are neighbours when a lattice edge joins one's reachable node to the other's. With the
            2-column reach that is at most 24 neighbours, so K_SIZE = 25 holds as in 2D.
 Utility    of a lattice node: downsampled frontiers within UTILITY_RANGE, inside ELEVATION_BAND as seen from the
@@ -213,10 +216,16 @@ class NodeManager3D:
         self.util[self.util * UTILITY_SCALE_3D <= MIN_UTILITY] = 0  # on the 2D scale, as in 2D
         self.util[self.visited] = 0
 
-        # kept node per column: most utility, then nearest the drone's height
+        # kept node per column: most utility, then nearest the drone's height; with DETOUR_M > 0 the utility is
+        # charged 1 (scaled) per DETOUR_M metres of route beyond the column's cheapest reachable node
         r = np.nonzero(reach)[0]
         cols = lat.col[r]
-        order = np.lexsort((np.abs(lat.pos[r, 2] - p[2]), -self.util[r], cols))
+        score = self.util[r] * UTILITY_SCALE_3D
+        if DETOUR_M > 0:
+            dmin = np.full(lat.ncol, np.inf)
+            np.minimum.at(dmin, cols, self.dist[r])
+            score = score - (self.dist[r] - dmin[cols]) / DETOUR_M
+        order = np.lexsort((np.abs(lat.pos[r, 2] - p[2]), -score, cols))
         r, cols = r[order], cols[order]
         first = np.ones(len(r), bool)
         first[1:] = cols[1:] != cols[:-1]

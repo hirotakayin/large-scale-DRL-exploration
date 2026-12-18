@@ -92,6 +92,10 @@ if ENV_DIM == 3:
 # metres (gain against travel cost, as NBVP's gain * exp(-lambda * cost)). It applies wherever utility is read: the
 # policy's and the critic's inputs, the finish check, check_env3d's greedy and fallback. 0 turns it off (Stage 1).
 LEFTOVER_M = float(os.environ.get('LEFTOVER_M', 0))
+# kept node per column (node_manager3d.update_graph): a node's utility (UTILITY_SCALE_3D applied) loses 1 for every
+# DETOUR_M metres of route beyond the column's cheapest reachable node, so a column on another floor reached by a long
+# way round keeps its near node unless the far one sees clearly more. 0 = off: most utility, then nearest height.
+DETOUR_M = float(os.environ.get('DETOUR_M', 0))
 # GAMMA 1 with episodes cut at MAX_EPISODE_STEP (not done) let the 3D critic's value fall without bound in loops
 if ENV_DIM == 3:
     GAMMA = float(os.environ.get('GAMMA_3D', 0.99))
