@@ -20,7 +20,9 @@ Flight   face travel along the lattice route (yaw = horizontal travel direction;
          Takeoff as ari3d_bspline.yaml: 1.6 m above the start node, a full turn, down to the start node.
 Node     the drone's own clearance box: unknown -> free (ari3d_planner.prepare_node). If the drone's node is not in
          free configuration space (walls mapped thicker), the drone moves to the nearest valid lattice node first
-         (ari3d_planner.valid_node), and that distance counts.
+         (ari3d_planner.valid_node), and that distance counts. Boxed in: if no lattice edge from the drone's node to
+         another column is free, the drone turns once there (a turn on demand, also counted in n_boxed). The takeoff
+         turn 1.6 m up can sit just under a low ceiling (a 3.6 m story) and leave unknown around the start node.
 Looks    a dead-frontier look counts only frontiers inside the real field of view of the poses scanned within LOOK_R
          of the node ("honest looks").
 Noise    NOISE_3D=1, drawn per episode: range sigma, lidar pitch bias (cast with it, mapped without), odometry random
@@ -118,7 +120,7 @@ class RealEnv3D(Env3D):
         self.frame = int(self.rng.integers(1 << 20))  # the pattern's phase
         self.scan_poses = []  # (position, yaw) scanned since the last node
         self.pending = []  # poses of the previous route flown after its decision
-        self.n_rays = self.n_frames = self.n_turns = self.n_reanchor = self.n_forced = 0
+        self.n_rays = self.n_frames = self.n_turns = self.n_reanchor = self.n_forced = self.n_boxed = 0
         self.reanchor_m = 0.0
         self.drift = np.zeros(3)  # odometry error (believed - true position)
         self.noise = dict(range_sigma=0.0, pitch_err=0.0, drift_per_m=0.0, drop=0.0)
@@ -323,6 +325,33 @@ class RealEnv3D(Env3D):
             m.cfree[i[2], i[1], i[0]] = True
             self.n_forced += 1
 
+    def boxed_in(self):
+        """No valid node of another column joined by a free lattice edge to the drone's node or to the nodes of its
+        own column it reaches (node_manager3d's edges): the policy would have no neighbour."""
+        from node_manager3d import Lattice
+        m = self.belief_info
+        lat = Lattice.get(m.map.shape, m.res, m.start)
+        here = lat.index_of(self.robot_position)
+        a, b = lat.pairs[:, 0], lat.pairs[:, 1]
+        valid = lat.valid(m.cfree)
+        own, todo = {here}, [here]
+        while todo:
+            k = todo.pop()
+            at = np.nonzero((a == k) | (b == k))[0]
+            other = np.where(a[at] == k, b[at], a[at])
+            ok = valid[other]
+            at, other = at[ok], other[ok]
+            if not len(at):
+                continue
+            free = lat.segments_free(at, m.cfree)
+            if (free & (lat.col[other] != lat.col[here])).any():
+                return False
+            for o in other[free]:
+                if int(o) not in own:
+                    own.add(int(o))
+                    todo.append(int(o))
+        return True
+
     def honest_look(self, p):
         m = self.belief_info
         fz, fy, fx = np.nonzero(m.frontier & ~m.dead)
@@ -363,6 +392,13 @@ class RealEnv3D(Env3D):
         self.own_box(p)
         self.refresh()
         self.reanchor()
+        if self.boxed_in():
+            self.n_boxed += 1
+            p = self.robot_position
+            self.turn(p)
+            self.own_box(p)
+            self.refresh()
+            self.reanchor()
         p = self.robot_position
         self.belief_info.robot_position = p.copy()
         self.belief_info.robot_yaw = self.yaw

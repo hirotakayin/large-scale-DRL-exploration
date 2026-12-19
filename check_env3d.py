@@ -325,6 +325,7 @@ def real_fields(e):
     if hasattr(e, 'lidar'):
         r.update(scan_per_m=SCAN_PER_M, turn=TURN_3D, turn_frames=TURN_FRAMES, ahead_m=AHEAD_M, noise=NOISE_3D,
                  seed=SEED, turns=e.n_turns, frames=e.n_frames, rays=e.n_rays, reanchors=e.n_reanchor, forced=e.n_forced,
+                 boxed=getattr(e, 'n_boxed', 0),
                  reanchor_m=round(e.reanchor_m, 1), noise_drawn={k: round(float(v), 4) for k, v in e.noise.items()})
     return r
 
